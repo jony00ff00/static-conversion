@@ -34,7 +34,8 @@ export const components: NodeDefinition<ComponentsConfig> = {
     const chosen = config.only ? new Set(config.only) : null;
     const items = chosen ? all.filter((c) => chosen.has(c.id)) : all;
     const ids = new Set(items.map((c) => c.id));
-    const set: ComponentSet = { capture, items, overrides: overrides.filter((o) => ids.has(o.componentId)) };
+    const withheld = all.filter((c) => !ids.has(c.id)).map((c) => c.id);
+    const set: ComponentSet = { capture, items, overrides: overrides.filter((o) => ids.has(o.componentId)), ...(withheld.length > 0 && { withheld }) };
     const gone = chosen ? [...chosen].filter((id) => !all.some((c) => c.id === id)).length : 0;
     return {
       // `all`: every component at this level of detail (not a port: for choosing in the inspector).

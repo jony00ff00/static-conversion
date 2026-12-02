@@ -800,6 +800,13 @@ export function Editor({ projectId }: { projectId: string }) {
   };
   type ContentDrag = {
     handle: Handle;
+    /** resize: width/height (the layout around it follows); scale: the part and its contents grow or shrink (CSS scale), nothing around it moves. */
+    mode: 'resize' | 'scale';
+    /** The element's own scale at the start. */
+    esx: number;
+    esy: number;
+    /** Shift held: a corner keeps the proportions while scaling (as for groups). */
+    keep: boolean;
     sx: number;
     sy: number;
     box: Rect;
@@ -818,6 +825,7 @@ export function Editor({ projectId }: { projectId: string }) {
     dy: number;
   };
   const [contentBox, setContentBox] = useState<Rect | null>(null);
+  const [handleMode, setHandleMode] = useState<'resize' | 'scale'>('resize');
   const [contentDrag, setContentDragState] = useState<ContentDrag | null>(null);
   // The latest drag, for the pointer handlers (state in their closures is from when the drag began).
   const contentDragRef = useRef<ContentDrag | null>(null);
@@ -851,12 +859,19 @@ export function Editor({ projectId }: { projectId: string }) {
     const cs = el.ownerDocument.defaultView!.getComputedStyle(el);
     const px = (v: string) => parseFloat(v) || 0;
     const contentBoxSizing = cs.boxSizing !== 'border-box';
+    const sc = (cs.scale && cs.scale !== 'none' ? cs.scale : '1').split(/\s+/).map(Number);
+    const esx = sc[0] || 1;
+    const esy = sc[1] || esx;
     setContentDrag({
       handle,
+      mode: handleMode,
+      esx,
+      esy,
+      keep: e.shiftKey,
       sx: e.clientX,
       sy: e.clientY,
       box: contentBox,
-      scale: el.offsetWidth ? contentBox.w / el.offsetWidth : 1,
+      scale: el.offsetWidth ? contentBox.w / (el.offsetWidth * esx) : 1,
       w: el.offsetWidth,
       h: el.offsetHeight,
       ml: px(cs.marginLeft),
@@ -876,16 +891,39 @@ export function Editor({ projectId }: { projectId: string }) {
     const h = Math.max(4, Math.round(d.handle.includes('s') ? d.h + dy : d.handle.includes('n') ? d.h - dy : d.h));
     return { w, h, ml: Math.round(d.ml + (d.w - w)), mt: Math.round(d.mt + (d.h - h)) };
   };
+  /** Scale factors for a scale drag so far, relative to the start, and the new scale (sx, sy) with its origin. */
+  const contentScale = (d: ContentDrag) => {
+    const hd = d.handle;
+    const bw = d.w * d.esx * d.scale;
+    const bh = d.h * d.esy * d.scale;
+    let fx = hd.includes('e') ? (bw + d.dx) / bw : hd.includes('w') ? (bw - d.dx) / bw : 1;
+    let fy = hd.includes('s') ? (bh + d.dy) / bh : hd.includes('n') ? (bh - d.dy) / bh : 1;
+    if (hd.length === 2 && d.keep) fx = fy = Math.max(fx, fy);
+    fx = Math.max(0.05, fx);
+    fy = Math.max(0.05, fy);
+    const r = (v: number) => Math.round(v * 1000) / 1000;
+    const sx = r(d.esx * fx);
+    const sy = r(d.esy * fy);
+    const ox = hd.includes('e') ? '0%' : hd.includes('w') ? '100%' : '50%';
+    const oy = hd.includes('s') ? '0%' : hd.includes('n') ? '100%' : '50%';
+    return { fx, fy, sx, sy, value: sx === sy ? `${sx}` : `${sx} ${sy}`, origin: `${ox} ${oy}` };
+  };
   useEffect(() => {
     if (!contentDrag) return;
     const move = (e: PointerEvent) => {
       const cur = contentDragRef.current;
       if (!cur) return;
-      const next = { ...cur, dx: e.clientX - cur.sx, dy: e.clientY - cur.sy };
+      const next = { ...cur, dx: e.clientX - cur.sx, dy: e.clientY - cur.sy, keep: e.shiftKey };
       setContentDrag(next);
       // Show the new size at once; the edit is saved on release.
       const el = contentEl();
       if (!el) return;
+      if (next.mode === 'scale') {
+        const k = contentScale(next);
+        el.style.setProperty('transform-origin', k.origin, 'important');
+        el.style.setProperty('scale', k.value, 'important');
+        return;
+      }
       const z = contentSize(next);
       const hd = next.handle;
       if (next.inline) el.style.setProperty('display', 'inline-block', 'important');
@@ -902,11 +940,16 @@ export function Editor({ projectId }: { projectId: string }) {
       const z = contentSize({ ...d });
       const hd = d.handle;
       const props: Array<[string, string]> = [];
+      if (d.mode === 'scale') {
+        const k = contentScale(d);
+        props.push(['transform-origin', k.origin], ['scale', k.value]);
+      } else {
       if (d.inline) props.push(['display', 'inline-block']);
       if (hd.includes('e') || hd.includes('w')) props.push(['width', `${z.w - d.padX}px`]);
       if (hd.includes('n') || hd.includes('s')) props.push(['height', `${z.h - d.padY}px`]);
       if (hd.includes('w')) props.push(['margin-left', `${z.ml}px`]);
       if (hd.includes('n')) props.push(['margin-top', `${z.mt}px`]);
+      }
       const cid = contentPlacement.componentId;
       // One step in the undo history for the whole resize.
       commit((doc0) => props.reduce((acc, [prop, value]) => ops.setOverride(acc, { id: ops.newId('ov'), componentId: cid, type: 'style', target: contentTarget, prop, value }), doc0));
@@ -919,7 +962,7 @@ export function Editor({ projectId }: { projectId: string }) {
     };
   }, [contentDrag?.handle, contentDrag?.sx, contentDrag?.sy]); // eslint-disable-line react-hooks/exhaustive-deps
   const resizeOverrides = doc
-    ? doc.overrides.filter((o) => o.type === 'style' && o.target === contentTarget && o.componentId === contentPlacement?.componentId && ['width', 'height', 'margin-left', 'margin-top'].includes(o.prop))
+    ? doc.overrides.filter((o) => o.type === 'style' && o.target === contentTarget && o.componentId === contentPlacement?.componentId && ['width', 'height', 'margin-left', 'margin-top', 'display', 'scale', 'transform-origin'].includes(o.prop))
     : [];
 
   const setStyleOverride = (prop: string, value: string) => {
@@ -1628,9 +1671,18 @@ export function Editor({ projectId }: { projectId: string }) {
         {contentPlacement && (
           <div className="content-tools">
             <h2>Editing content</h2>
-            <p className="muted">Click text to edit it, or drag the square handles around the selected part to resize it. Press Esc or Done to finish.</p>
+            <p className="muted">Click text to edit it, or drag the square handles around the selected part to resize or scale it. Press Esc or Done to finish.</p>
+            <div className="seg" role="radiogroup" aria-label="Content handles">
+              <label><input type="radio" name="content-mode" checked={handleMode === 'resize'} onChange={() => setHandleMode('resize')} /> Resize</label>
+              <label><input type="radio" name="content-mode" checked={handleMode === 'scale'} onChange={() => setHandleMode('scale')} /> Scale</label>
+            </div>
+            <p className="muted small">
+              {handleMode === 'resize'
+                ? 'Resize changes the width and height; text rewraps and what follows moves.'
+                : 'Scale makes the part and everything in it, text included, larger or smaller; nothing around it moves. Hold Shift on a corner to keep proportions.'}
+            </p>
             {resizeOverrides.length > 0 && (
-              <button onClick={() => commit((d) => resizeOverrides.reduce((acc, o) => ops.revertOverride(acc, o.id), d))}>Reset size</button>
+              <button onClick={() => commit((d) => resizeOverrides.reduce((acc, o) => ops.revertOverride(acc, o.id), d))}>Reset size and scale</button>
             )}
             <button className="primary" onClick={() => { (document.activeElement as HTMLElement | null)?.blur?.(); pageFrames.current[contentPlacement.pageId]?.contentDocument?.querySelectorAll('iframe.ve-inner').forEach((f) => ((f as HTMLIFrameElement).contentDocument?.activeElement as HTMLElement | null)?.blur?.()); setTimeout(() => { setContentEdit(null); setContentTarget(null); }, 0); }}>Done editing</button>
             {contentTarget && targetEl && (
@@ -1732,7 +1784,18 @@ export function Editor({ projectId }: { projectId: string }) {
         <div key={i} className="hl hl-print" data-testid="hl-print" style={{ left: r.x, top: r.y, width: r.w, height: r.h }} />
       ))}
       {contentPlacement && contentTarget && contentBox && (() => {
-        const b = contentDrag
+        const b = contentDrag?.mode === 'scale'
+          ? (() => {
+              const k = contentScale(contentDrag);
+              const B = contentDrag.box;
+              const w = B.w * k.fx;
+              const h = B.h * k.fy;
+              const hd = contentDrag.handle;
+              const x = hd.includes('w') ? B.x + B.w - w : hd.includes('e') ? B.x : B.x + (B.w - w) / 2;
+              const y = hd.includes('n') ? B.y + B.h - h : hd.includes('s') ? B.y : B.y + (B.h - h) / 2;
+              return { x, y, w, h };
+            })()
+          : contentDrag
           ? (() => {
               const z = contentSize(contentDrag);
               const sc = contentDrag.scale;
@@ -1746,7 +1809,34 @@ export function Editor({ projectId }: { projectId: string }) {
             {(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'] as Handle[]).map((hd) => (
               <span key={hd} className={`handle h-${hd}`} data-content-handle={hd} onPointerDown={(e) => startContentResize(e, hd)} />
             ))}
-            {contentDrag && <span className="content-size">{contentSize(contentDrag).w} × {contentSize(contentDrag).h} px</span>}
+            {!contentDrag && (
+              <span className={`content-mode${b.y < 40 ? ' below' : ''}`} role="radiogroup" aria-label="Handles resize or scale" data-testid="content-mode">
+                {(['resize', 'scale'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    role="radio"
+                    aria-checked={handleMode === m}
+                    className={handleMode === m ? 'on' : ''}
+                    title={m === 'resize' ? 'Handles change the width and height; text rewraps' : 'Handles make the part and its contents larger or smaller; Shift on a corner keeps proportions'}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => setHandleMode(m)}
+                  >
+                    {m === 'resize' ? 'Resize' : 'Scale'}
+                  </button>
+                ))}
+              </span>
+            )}
+            {contentDrag && (
+              <span className="content-size">
+                {contentDrag.mode === 'scale'
+                  ? (() => {
+                      const k = contentScale(contentDrag);
+                      return k.sx === k.sy ? `${Math.round(k.sx * 100)} %` : `${Math.round(k.sx * 100)} % × ${Math.round(k.sy * 100)} %`;
+                    })()
+                  : `${contentSize(contentDrag).w} × ${contentSize(contentDrag).h} px`}
+              </span>
+            )}
           </div>
         );
       })()}

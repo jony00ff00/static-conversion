@@ -74,6 +74,27 @@ export function refreshLayout(doc: EditorDocument, available: ComponentDef[], se
   return { document: { ...doc, components, ...(setup && { pageSetup: setup }) }, missing };
 }
 
+/**
+ * The layout without the frames of components its inputs deliberately don't pass on (unticked in a Components node,
+ * dropped by a Filter). They stay in the layout itself, so passing a component on again brings its frames back.
+ * Components no input mentions (placed from the web page, or from an input since disconnected) keep their frames.
+ */
+export function withoutWithheld(doc: EditorDocument, sets: ComponentSet[]): { document: EditorDocument; hidden: number } {
+  const offered = new Set<string>();
+  const withheld = new Set<string>();
+  for (const set of sets) {
+    for (const c of set.items) offered.add(scopedId(c.id, set.capture.sourceId));
+    for (const id of set.withheld ?? []) withheld.add(scopedId(id, set.capture.sourceId));
+  }
+  const out = (componentId: string) => withheld.has(componentId) && !offered.has(componentId);
+  const placements = doc.placements.filter((p) => !out(p.componentId));
+  const hidden = doc.placements.length - placements.length;
+  if (!hidden) return { document: doc, hidden };
+  const kept = new Set(placements.map((p) => p.id));
+  const chains = doc.chains.filter((c) => !out(c.componentId)).map((c) => ({ ...c, placementIds: c.placementIds.filter((id) => kept.has(id)) }));
+  return { document: { ...doc, placements, chains }, hidden };
+}
+
 /** The Pages value for a document drawn from these inputs. */
 export function pagesValue(document: EditorDocument, sets: ComponentSet[], fallback: CaptureValue): PagesValue {
   const s = scopeSets(sets);

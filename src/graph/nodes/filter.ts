@@ -34,7 +34,8 @@ export const filter: NodeDefinition<FilterConfig> = {
     if (config.order === 'name') items = [...items].sort((a, b) => a.name.localeCompare(b.name));
     if (config.first != null && config.first >= 0) items = items.slice(0, config.first);
     const ids = new Set(items.map((c) => c.id));
-    const out: ComponentSet = { ...set, items, overrides: set.overrides.filter((o) => ids.has(o.componentId)) };
+    const withheld = [...(set.withheld ?? []), ...set.items.filter((c) => !ids.has(c.id)).map((c) => c.id)];
+    const out: ComponentSet = { ...set, items, overrides: set.overrides.filter((o) => ids.has(o.componentId)), ...(withheld.length > 0 && { withheld }) };
     return { outputs: { components: out }, info: { kept: items.length, of: set.items.length } };
   },
 };

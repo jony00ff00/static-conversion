@@ -1,7 +1,7 @@
 import type { EditorDocument } from '../../model/types.js';
 import type { PageSetup } from '../../schema/document.js';
 import type { NodeDefinition, NodeOutput } from '../graph.js';
-import { emptyLayout, pagesValue, refreshLayout, scopeSets } from '../layout.js';
+import { emptyLayout, pagesValue, refreshLayout, scopeSets, withoutWithheld } from '../layout.js';
 import type { ComponentSet } from '../values.js';
 
 /**
@@ -33,19 +33,22 @@ export const layout: NodeDefinition<LayoutConfig> = {
       const doc = ctx.project.document;
       // The project's own components first: they are the Editor tab's (ids unscoped).
       const own = sets.some((s) => s.capture.key === ctx.project!.capture.key) ? sets : [{ capture: ctx.project.capture, items: [], overrides: [] }, ...sets];
-      const value = pagesValue(doc, own, ctx.project.capture);
-      return { outputs: { pages: { ...value, overrides: [] } }, info: { pages: doc.pages.length, frames: doc.placements.length } };
+      const { document, hidden } = withoutWithheld(doc, own);
+      const value = pagesValue(document, own, ctx.project.capture);
+      return { outputs: { pages: { ...value, overrides: [] } }, info: { pages: doc.pages.length, frames: document.placements.length, ...(hidden > 0 && { hidden }) } };
     }
     const scoped = scopeSets(sets);
     const fallback = scoped.primary ?? ctx.project?.capture;
     if (!fallback) return { outputs: {}, waiting: 'Connect components to lay out' };
     const base = config.document ?? emptyLayout(setup, fallback.settings.captureWidthPx);
-    const { document, missing } = refreshLayout(base, scoped.available, setup);
+    const refreshed = refreshLayout(base, scoped.available, setup);
+    const { document, hidden } = withoutWithheld(refreshed.document, sets);
+    const missing = refreshed.missing.filter((id) => document.placements.some((p) => p.componentId === id));
     const warnings = missing.length ? [`${missing.length} placed component(s) no longer come into this layout; they show as last captured`] : [];
     return {
       outputs: { pages: pagesValue(document, sets, fallback) },
       warnings,
-      info: { pages: document.pages.length, frames: document.placements.length, components: scoped.available.length },
+      info: { pages: document.pages.length, frames: document.placements.length, components: scoped.available.length, ...(hidden > 0 && { hidden }) },
     };
   },
 };

@@ -133,7 +133,7 @@ function summarize(node: GraphNode, result: NodeResult | undefined): string {
     case 'filter':
       return info.kept !== undefined ? `${info.kept} of ${info.of} kept` : 'Keeps every component';
     case 'layout':
-      return info.pages !== undefined ? `${n(info.pages, 'page')} · ${n(info.frames, 'frame')}` : '';
+      return info.pages !== undefined ? `${n(info.pages, 'page')} · ${n(info.frames, 'frame')}${info.hidden ? ` (${info.hidden} left out)` : ''}` : '';
     case 'flow':
       return info.pages !== undefined ? `${n(info.pages, 'page')} · ${c.which === 'each' ? 'each component' : 'first component'}` : c.which === 'each' ? 'Each component' : 'The first component';
     case 'pageSetup':

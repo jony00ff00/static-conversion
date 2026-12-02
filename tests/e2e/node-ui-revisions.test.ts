@@ -69,6 +69,45 @@ describe('Components node: list, preview and choose', () => {
     expect(errors).toEqual([]);
     await page.close();
   }, 120_000);
+
+  it('unticked components are not passed on: a layout leaves their frames out, and ticking brings them back', async () => {
+    const id = await createProject(h, { type: 'fixture', name: '03-bootstrap' });
+    const { page, errors } = await openEditor(h, id, { width: 1920, height: 1080 });
+    await openNodes(page);
+    // Linked layout: the project's one frame (the whole page) goes when the whole page is unticked.
+    await selectNode(page, 'components');
+    await page.uncheck('.nodes-app input[aria-label="Pass on Whole page"]');
+    await graphIdle(page);
+    let lay = (await resultsOfPage(page)).layout!;
+    expect(lay.pages!.document.placements).toHaveLength(0);
+    expect(lay.info).toMatchObject({ frames: 0, hidden: 1 });
+    expect(await nodeEl(page, 'layout').textContent()).toContain('1 left out');
+    // The Export after it gets no frames either; the project's own pages keep theirs.
+    expect((await getDoc(page)).placements).toHaveLength(1);
+    await page.check('.nodes-app input[aria-label="Pass on Whole page"]');
+    await graphIdle(page);
+    lay = (await resultsOfPage(page)).layout!;
+    expect(lay.pages!.document.placements).toHaveLength(1);
+    // A separate layout with two frames: untick one component, its frame is left out (kept in the layout).
+    await selectNode(page, 'layout');
+    await page.click('.nodes-app .inspector button:has-text("Make a separate layout")');
+    await graphIdle(page);
+    const options = await page.$$eval('.nodes-app select[aria-label="Component to place"] option', (o) => o.map((x) => ({ v: (x as HTMLOptionElement).value, t: x.textContent })).filter((x) => x.v && x.v !== 'page'));
+    await page.selectOption('.nodes-app select[aria-label="Component to place"]', options[0]!.v);
+    await page.click('.nodes-app [data-testid="layout-frames"] button:has-text("Place")');
+    await graphIdle(page);
+    expect((await resultsOfPage(page)).layout!.pages!.document.placements).toHaveLength(2);
+    await selectNode(page, 'components');
+    const name = (await page.$$eval('.nodes-app [data-testid="component-list"] li', (lis, v) => lis.map((li) => ({ id: li.getAttribute('data-id'), name: li.querySelector('.link')?.textContent })).find((x) => x.id === v)?.name, options[0]!.v))!;
+    expect(name).toBeTruthy();
+    await page.uncheck(`.nodes-app input[aria-label="Pass on ${name}"]`);
+    await graphIdle(page);
+    const out = (await resultsOfPage(page)).layout!.pages!.document.placements;
+    expect(out.map((p) => p.componentId)).toEqual(['page']);
+    expect((await layoutDoc(page, 'layout')).document!.placements).toHaveLength(2);
+    expect(errors).toEqual([]);
+    await page.close();
+  }, 180_000);
 });
 
 describe('Layout node: adjust the pages from the Nodes tab', () => {
@@ -194,8 +233,58 @@ describe('Edit content: resize the selected part', () => {
     // One undo step per resize; "Reset size" removes them all.
     await page.click('button[aria-label="Undo"]');
     expect((await getDoc(page)).overrides).toHaveLength(2);
-    await page.click('button:has-text("Reset size")');
+    await page.click('button:has-text("Reset size and scale")');
     expect((await getDoc(page)).overrides).toHaveLength(0);
+    expect(errors).toEqual([]);
+    await page.close();
+  }, 120_000);
+  it('Scale: the handles scale the part and its contents from the opposite corner; Shift keeps proportions', async () => {
+    const id = await createProject(h, { type: 'fixture', name: '01-static' });
+    const { page, errors } = await openEditor(h, id, { width: 2200, height: 1400 });
+    await page.selectOption('select[aria-label="Zoom"]', '1');
+    await page.click('[data-placement-box="pl-page"]', { position: { x: 30, y: 30 } });
+    await page.click('button:has-text("Edit content")');
+    await page.waitForSelector('text=Editing content', { timeout: 10_000 });
+    await settle(page);
+    const h1 = async () => (await (await componentFrames(page))[0]!.$('.hero h1'))!;
+    const box0 = (await (await h1()).boundingBox())!;
+    await (await h1()).click({ position: { x: 5, y: 5 } });
+    await page.waitForSelector('[data-testid="content-resize"]', { timeout: 10_000 });
+    // The toggle beside the handles.
+    await page.click('[data-testid="content-mode"] button:has-text("Scale")');
+    expect(await page.getAttribute('[data-testid="content-mode"] button:has-text("Scale")', "aria-checked")).toBe("true");
+    expect(await page.isChecked('input[name="content-mode"] >> nth=1')).toBe(true);
+    const overrides = () => page.evaluate(() => (window as unknown as { __ve: { getDoc(): EditorDocument } }).__ve.getDoc().overrides);
+    // Right side: wider only, from the left edge; the width (and the text's wrapping) doesn't change.
+    await dragBy(page, await centre(page, '[data-content-handle="e"]'), box0.width / 2, 0);
+    await page.waitForFunction(() => (window as unknown as { __ve: { getDoc(): { overrides: unknown[] } } }).__ve.getDoc().overrides.length === 2, undefined, { timeout: 10_000 });
+    await settle(page);
+    const props = Object.fromEntries((await overrides()).map((o) => (o.type === 'style' ? [o.prop, o.value] : [o.type, ''])));
+    expect(props['transform-origin']).toBe('0% 50%');
+    const [sx, sy] = props.scale!.split(' ').map(Number);
+    expect(sx).toBeCloseTo(1.5, 1);
+    expect(sy).toBe(1);
+    const box1 = (await (await h1()).boundingBox())!;
+    expect(box1.x).toBeCloseTo(box0.x, 0);
+    expect(box1.width).toBeCloseTo(box0.width * sx!, -1);
+    expect(box1.height).toBeCloseTo(box0.height, 0);
+    // The handles follow the scaled part.
+    expect((await (await page.$('[data-testid="content-resize"]'))!.boundingBox())!.width).toBeCloseTo(box1.width, -1);
+    // Reset, then a corner with Shift: the same factor both ways, from the top-left.
+    await page.click('button:has-text("Reset size and scale")');
+    await settle(page);
+    await page.waitForTimeout(200);
+    await page.keyboard.down('Shift');
+    await dragBy(page, await centre(page, '[data-content-handle="se"]'), 10, 60);
+    await page.keyboard.up('Shift');
+    await page.waitForFunction(() => (window as unknown as { __ve: { getDoc(): { overrides: unknown[] } } }).__ve.getDoc().overrides.length === 2, undefined, { timeout: 10_000 });
+    const props2 = Object.fromEntries((await overrides()).map((o) => (o.type === 'style' ? [o.prop, o.value] : [o.type, ''])));
+    expect(props2['transform-origin']).toBe('0% 0%');
+    expect(props2.scale).not.toContain(' ');
+    expect(Number(props2.scale)).toBeGreaterThan(1.1);
+    // One undo step.
+    await page.click('button[aria-label="Undo"]');
+    expect(await overrides()).toHaveLength(0);
     expect(errors).toEqual([]);
     await page.close();
   }, 120_000);

@@ -250,7 +250,7 @@ function ComponentList({ node }: EditorProps) {
       </div>
       <ul>
         {all.map((d) => (
-          <li key={d.id} className={focus === d.id ? 'is-focus' : undefined}>
+          <li key={d.id} data-id={d.id} className={focus === d.id ? 'is-focus' : undefined}>
             <input
               type="checkbox"
               aria-label={`Pass on ${d.name}`}

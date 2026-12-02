@@ -36,6 +36,8 @@ export interface ComponentSet {
   capture: CaptureValue;
   items: ComponentDef[];
   overrides: Override[];
+  /** Ids of components deliberately not passed on (unticked in a Components node, dropped by a Filter): a layout leaves their frames out. */
+  withheld?: string[];
 }
 
 /**
