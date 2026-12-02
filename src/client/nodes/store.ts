@@ -53,7 +53,8 @@ export interface EditorState {
   updateNote(id: string, patch: Partial<Omit<CanvasNote, 'id'>>): void;
   moveNode(id: string, position: { x: number; y: number }): void;
   moveNodes(positions: Record<string, { x: number; y: number }>): void;
-  updateConfig<C>(id: string, update: C | ((config: C) => C)): void;
+  /** `group: false`: its own undo step even right after another change to this node (not typing). */
+  updateConfig<C>(id: string, update: C | ((config: C) => C), opts?: { group?: boolean }): void;
   renameNode(id: string, name: string): void;
   /** Add a connection. Returns the reason when it is not allowed (and shows it). */
   connect(edge: EdgeCandidate): string | undefined;
@@ -82,6 +83,12 @@ export interface EditorState {
   lastRan: string[];
   /** How many evaluations have finished (for tests and diagnostics). */
   evaluations: number;
+  /** The component shown on its own in the preview (a view setting: not saved, not undoable). */
+  focus?: { nodeId: string; componentId: string };
+  setFocus(focus?: { nodeId: string; componentId: string }): void;
+  /** The frame selected in a Layout node's preview and inspector (a view setting). */
+  frameFocus?: { nodeId: string; placementId: string };
+  setFrameFocus(f?: { nodeId: string; placementId: string }): void;
   clear(): void;
   notify(kind: Notice['kind'], text: string): void;
   dismissNotice(): void;
@@ -290,9 +297,9 @@ export function createEditorStore(options: EditorOptions) {
       set({ graph: { ...graph, nodes: graph.nodes.map((n) => (n.id === id ? { ...n, name: next } : n)) } });
     },
 
-    updateConfig(id, update) {
+    updateConfig(id, update, opts) {
       const { graph } = get();
-      groupKey = `config:${id}`;
+      groupKey = opts?.group === false ? undefined : `config:${id}`;
       set({
         graph: {
           ...graph,
@@ -451,6 +458,14 @@ export function createEditorStore(options: EditorOptions) {
         set({ fitRequest: get().fitRequest + 1 });
         return groupId;
       });
+    },
+
+    setFocus(focus) {
+      set({ focus });
+    },
+
+    setFrameFocus(frameFocus) {
+      set({ frameFocus });
     },
 
     resetGraph() {

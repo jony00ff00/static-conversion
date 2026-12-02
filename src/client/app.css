@@ -165,3 +165,7 @@ h3 { font-size: 12px; margin: 10px 0 4px; }
 .editor.nodes-mode > .toolbar { flex: none; }
 .editor.nodes-mode > .nodes-app, .editor.nodes-mode > .nodes-loading { flex: 1; min-height: 0; }
 .nodes-loading { padding: 16px; }
+/* Edit content: resize the selected part with corner and side handles */
+.content-resize { position: fixed; z-index: 55; pointer-events: none; outline: 1px solid var(--hl); }
+.content-resize .handle { pointer-events: auto; border-color: var(--hl); }
+.content-size { position: absolute; left: 0; top: 100%; margin-top: 6px; padding: 1px 6px; font-size: 11px; background: var(--hl); color: #fff; border-radius: 3px; white-space: nowrap; }

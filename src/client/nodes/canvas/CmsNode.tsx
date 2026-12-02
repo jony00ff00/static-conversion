@@ -121,7 +121,9 @@ function summarize(node: GraphNode, result: NodeResult | undefined): string {
     case 'capture':
       return info.elements !== undefined ? `${info.width} wide · ${info.height} tall · ${n(info.elements, 'element')}` : `${c.captureWidthPx} px wide`;
     case 'components':
-      return info.components !== undefined ? `${n(info.components, 'component')} · detail ${info.detail}` : `Detail ${c.granularity}`;
+      return info.components !== undefined
+        ? `${info.of !== undefined ? `${info.components} of ${n(info.of, 'component')}` : n(info.components, 'component')} · detail ${info.detail}`
+        : `Detail ${c.granularity}`;
     case 'pick': {
       const how = [String(c.selector ?? '').trim(), (c.wpIds as string[]).length ? `${(c.wpIds as string[]).length} clicked` : ''].filter(Boolean).join(' + ') || 'Nothing picked yet';
       return `${how}${c.similar ? ' + similar' : ''}${info.components !== undefined ? ` · ${n(info.components, 'component')}` : ''}`;

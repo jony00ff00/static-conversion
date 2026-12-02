@@ -51,3 +51,11 @@ Everything is checked automatically; the only manual review stays the final outp
 - Graph files hold the graph only; pages imported into Web Source nodes stay in the project.
 - Mixing portrait and landscape parts in one Combine uses the first part's orientation (with a warning).
 - Proof (the server comparison overlay) is for the project's pages only.
+
+## Revisions (2 Dec 2026)
+
+| Change | Test | Status |
+|---|---|---|
+| Components node: every component listed in the inspector; ticks choose what is passed on (All / None); a name, or a click on the page preview, previews it on its own | `tests/e2e/node-ui-revisions.test.ts` | ✅ |
+| Layout node: adjusted from the Nodes tab — drag frames and their corner / side handles in the preview; position, size, fit, page, front / back and delete in the inspector; place components from its inputs; add and remove pages. A linked Layout changes the project's pages; every change is one step in the shared undo history | same | ✅ |
+| Edit content: the selected part gets corner and side handles; dragging resizes it (width / height, and margin on the left and top sides, so the opposite edge stays put) as one undo step; "Reset size" | same | ✅ |

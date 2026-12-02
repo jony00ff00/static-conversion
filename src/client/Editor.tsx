@@ -195,7 +195,7 @@ export function Editor({ projectId }: { projectId: string }) {
           if (!cur) return;
           const next = op(cur);
           if (next === cur) return;
-          graphStore().getState().updateConfig<LayoutConfig>(target, (c) => ({ ...c, linked: false, document: next }));
+          graphStore().getState().updateConfig<LayoutConfig>(target, (c) => ({ ...c, linked: false, document: next }), { group: false });
           return;
         }
         const h = historyRef.current;
@@ -211,6 +211,25 @@ export function Editor({ projectId }: { projectId: string }) {
       }
     },
     [persist, target],
+  );
+
+  /** A change to the project's own pages, whatever the Editor tab shows (for linked Layout nodes in the Nodes tab). */
+  const commitProject = useCallback(
+    (op: (d: EditorDocument) => EditorDocument) => {
+      try {
+        const h = historyRef.current;
+        if (!h) return;
+        const before = h.present;
+        const next = h.apply(op);
+        if (next === before) return;
+        undoLog.record('editor');
+        setDoc(next);
+        persist(next);
+      } catch (e) {
+        setToast({ kind: 'error', text: (e as Error).message });
+      }
+    },
+    [persist],
   );
 
   const replaceDoc = useCallback(
@@ -296,6 +315,7 @@ export function Editor({ projectId }: { projectId: string }) {
               setTab('editor');
             },
             recaptureProject: (patch) => recapture(patch, 'Capturing…'),
+            editProjectDocument: commitProject,
           }
         : null,
     [projectId, projectDoc, project], // eslint-disable-line react-hooks/exhaustive-deps
@@ -766,6 +786,141 @@ export function Editor({ projectId }: { projectId: string }) {
     if (!contentTarget) return null;
     return parse(frozen).querySelector(`[data-wp-id="${contentTarget}"]`);
   }, [contentTarget, frozen]);
+
+  /* ------------------------------------------- content mode: resize the selected element */
+
+  /** The selected element (Edit content), inside its frame. */
+  const contentEl = (): HTMLElement | null => {
+    if (!contentPlacement || !contentTarget) return null;
+    for (const d of innerDocs(pageFrames.current[contentPlacement.pageId] ?? null, contentPlacement.id)) {
+      const el = d.querySelector<HTMLElement>(`[data-wp-id="${contentTarget}"]`);
+      if (el) return el;
+    }
+    return null;
+  };
+  type ContentDrag = {
+    handle: Handle;
+    sx: number;
+    sy: number;
+    box: Rect;
+    /** Screen px per CSS px of the element. */
+    scale: number;
+    /** Border-box size and margins at the start, CSS px. */
+    w: number;
+    h: number;
+    ml: number;
+    mt: number;
+    /** Padding + border, to turn a border-box size into a CSS width/height (content-box elements). */
+    padX: number;
+    padY: number;
+    inline: boolean;
+    dx: number;
+    dy: number;
+  };
+  const [contentBox, setContentBox] = useState<Rect | null>(null);
+  const [contentDrag, setContentDragState] = useState<ContentDrag | null>(null);
+  // The latest drag, for the pointer handlers (state in their closures is from when the drag began).
+  const contentDragRef = useRef<ContentDrag | null>(null);
+  const setContentDrag = (d: ContentDrag | null) => {
+    contentDragRef.current = d;
+    setContentDragState(d);
+  };
+  const measureContent = useCallback(() => {
+    const el = contentEl();
+    setContentBox(el ? viewportRect(el) : null);
+  }, [contentPlacement?.id, contentPlacement?.pageId, contentTarget]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    measureContent();
+    // Again once the page has re-rendered after an edit, and whenever anything scrolls or the window changes.
+    const t = window.setTimeout(measureContent, 120);
+    addEventListener('scroll', measureContent, true);
+    addEventListener('resize', measureContent);
+    return () => {
+      window.clearTimeout(t);
+      removeEventListener('scroll', measureContent, true);
+      removeEventListener('resize', measureContent);
+    };
+  }, [measureContent, frameTick, zoom, doc]);
+  const startContentResize = (e: RPointerEvent, handle: Handle) => {
+    const el = contentEl();
+    if (!el || !contentBox) return;
+    e.preventDefault();
+    e.stopPropagation();
+    // Over the page (an iframe) the pointer's events would go to the page: keep them on the handle.
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+    const cs = el.ownerDocument.defaultView!.getComputedStyle(el);
+    const px = (v: string) => parseFloat(v) || 0;
+    const contentBoxSizing = cs.boxSizing !== 'border-box';
+    setContentDrag({
+      handle,
+      sx: e.clientX,
+      sy: e.clientY,
+      box: contentBox,
+      scale: el.offsetWidth ? contentBox.w / el.offsetWidth : 1,
+      w: el.offsetWidth,
+      h: el.offsetHeight,
+      ml: px(cs.marginLeft),
+      mt: px(cs.marginTop),
+      padX: contentBoxSizing ? px(cs.paddingLeft) + px(cs.paddingRight) + px(cs.borderLeftWidth) + px(cs.borderRightWidth) : 0,
+      padY: contentBoxSizing ? px(cs.paddingTop) + px(cs.paddingBottom) + px(cs.borderTopWidth) + px(cs.borderBottomWidth) : 0,
+      inline: cs.display === 'inline',
+      dx: 0,
+      dy: 0,
+    });
+  };
+  /** New border-box size and margins for the drag so far (CSS px). */
+  const contentSize = (d: ContentDrag) => {
+    const dx = d.dx / d.scale;
+    const dy = d.dy / d.scale;
+    const w = Math.max(4, Math.round(d.handle.includes('e') ? d.w + dx : d.handle.includes('w') ? d.w - dx : d.w));
+    const h = Math.max(4, Math.round(d.handle.includes('s') ? d.h + dy : d.handle.includes('n') ? d.h - dy : d.h));
+    return { w, h, ml: Math.round(d.ml + (d.w - w)), mt: Math.round(d.mt + (d.h - h)) };
+  };
+  useEffect(() => {
+    if (!contentDrag) return;
+    const move = (e: PointerEvent) => {
+      const cur = contentDragRef.current;
+      if (!cur) return;
+      const next = { ...cur, dx: e.clientX - cur.sx, dy: e.clientY - cur.sy };
+      setContentDrag(next);
+      // Show the new size at once; the edit is saved on release.
+      const el = contentEl();
+      if (!el) return;
+      const z = contentSize(next);
+      const hd = next.handle;
+      if (next.inline) el.style.setProperty('display', 'inline-block', 'important');
+      if (hd.includes('e') || hd.includes('w')) el.style.setProperty('width', `${z.w - next.padX}px`, 'important');
+      if (hd.includes('n') || hd.includes('s')) el.style.setProperty('height', `${z.h - next.padY}px`, 'important');
+      if (hd.includes('w')) el.style.setProperty('margin-left', `${z.ml}px`, 'important');
+      if (hd.includes('n')) el.style.setProperty('margin-top', `${z.mt}px`, 'important');
+    };
+    const up = () => {
+      const d = contentDragRef.current;
+      setContentDrag(null);
+      if (!d) return;
+      if (!contentPlacement || !contentTarget || (Math.abs(d.dx) < 1 && Math.abs(d.dy) < 1)) return measureContent();
+      const z = contentSize({ ...d });
+      const hd = d.handle;
+      const props: Array<[string, string]> = [];
+      if (d.inline) props.push(['display', 'inline-block']);
+      if (hd.includes('e') || hd.includes('w')) props.push(['width', `${z.w - d.padX}px`]);
+      if (hd.includes('n') || hd.includes('s')) props.push(['height', `${z.h - d.padY}px`]);
+      if (hd.includes('w')) props.push(['margin-left', `${z.ml}px`]);
+      if (hd.includes('n')) props.push(['margin-top', `${z.mt}px`]);
+      const cid = contentPlacement.componentId;
+      // One step in the undo history for the whole resize.
+      commit((doc0) => props.reduce((acc, [prop, value]) => ops.setOverride(acc, { id: ops.newId('ov'), componentId: cid, type: 'style', target: contentTarget, prop, value }), doc0));
+    };
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', up, { once: true });
+    return () => {
+      removeEventListener('pointermove', move);
+      removeEventListener('pointerup', up);
+    };
+  }, [contentDrag?.handle, contentDrag?.sx, contentDrag?.sy]); // eslint-disable-line react-hooks/exhaustive-deps
+  const resizeOverrides = doc
+    ? doc.overrides.filter((o) => o.type === 'style' && o.target === contentTarget && o.componentId === contentPlacement?.componentId && ['width', 'height', 'margin-left', 'margin-top'].includes(o.prop))
+    : [];
 
   const setStyleOverride = (prop: string, value: string) => {
     if (!contentPlacement || !contentTarget) return;
@@ -1473,7 +1628,10 @@ export function Editor({ projectId }: { projectId: string }) {
         {contentPlacement && (
           <div className="content-tools">
             <h2>Editing content</h2>
-            <p className="muted">Click text to edit it. Press Esc or Done to finish.</p>
+            <p className="muted">Click text to edit it, or drag the square handles around the selected part to resize it. Press Esc or Done to finish.</p>
+            {resizeOverrides.length > 0 && (
+              <button onClick={() => commit((d) => resizeOverrides.reduce((acc, o) => ops.revertOverride(acc, o.id), d))}>Reset size</button>
+            )}
             <button className="primary" onClick={() => { (document.activeElement as HTMLElement | null)?.blur?.(); pageFrames.current[contentPlacement.pageId]?.contentDocument?.querySelectorAll('iframe.ve-inner').forEach((f) => ((f as HTMLIFrameElement).contentDocument?.activeElement as HTMLElement | null)?.blur?.()); setTimeout(() => { setContentEdit(null); setContentTarget(null); }, 0); }}>Done editing</button>
             {contentTarget && targetEl && (
               <>
@@ -1573,6 +1731,25 @@ export function Editor({ projectId }: { projectId: string }) {
       {hl.print.map((r, i) => (
         <div key={i} className="hl hl-print" data-testid="hl-print" style={{ left: r.x, top: r.y, width: r.w, height: r.h }} />
       ))}
+      {contentPlacement && contentTarget && contentBox && (() => {
+        const b = contentDrag
+          ? (() => {
+              const z = contentSize(contentDrag);
+              const sc = contentDrag.scale;
+              const x = contentDrag.handle.includes('w') ? contentDrag.box.x + contentDrag.box.w - z.w * sc : contentDrag.box.x;
+              const y = contentDrag.handle.includes('n') ? contentDrag.box.y + contentDrag.box.h - z.h * sc : contentDrag.box.y;
+              return { x, y, w: z.w * sc, h: z.h * sc };
+            })()
+          : contentBox;
+        return (
+          <div className="content-resize" data-testid="content-resize" style={{ left: b.x, top: b.y, width: b.w, height: b.h }}>
+            {(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'] as Handle[]).map((hd) => (
+              <span key={hd} className={`handle h-${hd}`} data-content-handle={hd} onPointerDown={(e) => startContentResize(e, hd)} />
+            ))}
+            {contentDrag && <span className="content-size">{contentSize(contentDrag).w} × {contentSize(contentDrag).h} px</span>}
+          </div>
+        );
+      })()}
       {drag?.kind === 'place' && (
         <div className="drag-ghost" style={{ left: drag.x + 8, top: drag.y + 8 }}>
           {drag.label}

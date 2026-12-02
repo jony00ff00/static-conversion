@@ -418,3 +418,27 @@
 .nodes-app .palette-combine { border-left-color: var(--node-combine); }
 .nodes-app .cms-node-combine { border-top-color: var(--node-combine); }
 .nodes-app .canvas-toolbar select { width: auto; }
+.nodes-app .component-list ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.15rem; max-height: 340px; overflow: auto; }
+.nodes-app .component-list li { display: grid; grid-template-columns: auto 1fr auto; gap: 0.4rem; align-items: center; padding: 0.1rem 0.25rem; border-radius: 4px; }
+.nodes-app .component-list li .link { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nodes-app .component-list li.is-focus { background: var(--accent-soft); }
+/* A Layout node's pages, adjustable in the preview */
+.nodes-app .layout-overlay { position: absolute; inset: 0; }
+.nodes-app .layout-content { position: absolute; outline: 1px dashed rgba(225, 29, 72, 0.5); pointer-events: none; }
+.nodes-app .layout-frame { position: absolute; outline: 1px solid transparent; cursor: move; }
+.nodes-app .layout-frame:hover { outline-color: rgba(37, 99, 235, 0.5); }
+.nodes-app .layout-frame.is-selected { outline: 2px solid var(--accent); }
+.nodes-app .layout-frame .handle { position: absolute; width: 9px; height: 9px; background: #fff; border: 1.5px solid var(--accent); margin: -5px 0 0 -5px; padding: 0; }
+.nodes-app .layout-frame .h-n { left: 50%; top: 0; cursor: n-resize; } .nodes-app .layout-frame .h-s { left: 50%; top: 100%; cursor: s-resize; }
+.nodes-app .layout-frame .h-e { left: 100%; top: 50%; cursor: e-resize; } .nodes-app .layout-frame .h-w { left: 0; top: 50%; cursor: w-resize; }
+.nodes-app .layout-frame .h-ne { left: 100%; top: 0; cursor: ne-resize; } .nodes-app .layout-frame .h-nw { left: 0; top: 0; cursor: nw-resize; }
+.nodes-app .layout-frame .h-se { left: 100%; top: 100%; cursor: se-resize; } .nodes-app .layout-frame .h-sw { left: 0; top: 100%; cursor: sw-resize; }
+.nodes-app .frames-list li.is-focus { background: var(--accent-soft); }
+.nodes-app .frames-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.15rem; max-height: 200px; overflow: auto; }
+.nodes-app .frames-list li { padding: 0.1rem 0.25rem; border-radius: 4px; }
+.nodes-app .frame-fields { display: grid; gap: 0.4rem; border-top: 1px solid var(--border); padding-top: 0.4rem; }
+.nodes-app .place-row { display: flex; gap: 0.4rem; }
+.nodes-app .place-row select { flex: 1; }
+/* Fieldsets size to their widest content by default (e.g. a long component name in a select): keep them in the panel. */
+.nodes-app fieldset { min-width: 0; }
+.nodes-app .node-editor select, .nodes-app .node-editor input { max-width: 100%; min-width: 0; }

@@ -13,6 +13,8 @@ export interface NodesHost {
   mainEntry: string;
   /** Switch to the Editor tab, on the project's pages or a Layout node's. */
   openEditor(layoutId?: string): void;
+  /** Change the project's own pages (for linked Layout nodes), as one step in the shared undo history. */
+  editProjectDocument(op: (d: EditorDocument) => EditorDocument): void;
   /** Re-capture the project page with new settings, as the Editor tab does (for linked Capture nodes). */
   recaptureProject(patch: Partial<EditorDocument>): Promise<void>;
 }

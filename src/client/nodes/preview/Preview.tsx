@@ -8,11 +8,12 @@ import { api } from '../../api.js';
 import { makeHtmlFor } from '../../render.js';
 import { isolateComponent } from '../../../compose/isolate.js';
 import { composePageHtml } from '../../../compose/page.js';
-import { mmToPx, trimMm } from '../../../model/geometry.js';
-import { newId } from '../../../model/ops.js';
+import { contentRectMm, mmToPx, PX_PER_MM, trimMm, type Rect } from '../../../model/geometry.js';
+import * as ops from '../../../model/ops.js';
+import { useLayoutEditing } from '../layout-edit.js';
 import { describeStep } from '../../../render/steps.js';
 import { IS_STATIC } from '../../../static/env.js';
-import type { ComponentDef, Override, SetupStep } from '../../../model/types.js';
+import type { ComponentDef, Override, Placement, SetupStep } from '../../../model/types.js';
 import type { CaptureConfig } from '../../../graph/nodes/capture.js';
 import type { EditConfig } from '../../../graph/nodes/edit.js';
 import type { PickConfig } from '../../../graph/nodes/pick.js';
@@ -53,6 +54,7 @@ function PreviewFor({ node, result }: { node: GraphNode; result?: NodeResult }) 
     case 'capture':
       return notReady ? <Waiting result={result} /> : <CaptureView node={node} capture={result!.outputs.capture as CaptureValue} />;
     case 'components':
+      return notReady ? <Waiting result={result} /> : <ComponentsView node={node} result={result!} />;
     case 'filter':
       return notReady ? <Waiting result={result} /> : <SetView set={result!.outputs.components as ComponentSet} />;
     case 'pick':
@@ -60,6 +62,7 @@ function PreviewFor({ node, result }: { node: GraphNode; result?: NodeResult }) 
     case 'edit':
       return notReady ? <Waiting result={result} /> : <EditView node={node} set={result!.outputs.components as ComponentSet} />;
     case 'layout':
+      return notReady ? <Waiting result={result} /> : <LayoutView node={node} />;
     case 'flow':
       return notReady ? <Waiting result={result} /> : <PagesView pages={result!.outputs.pages as PagesValue} />;
     case 'combine':
@@ -206,6 +209,58 @@ function SetView({ set }: { set: ComponentSet }) {
   );
 }
 
+/** A Components node: its page with the components it passes on outlined, or one component on its own. */
+function ComponentsView({ node, result }: { node: GraphNode; result: NodeResult }) {
+  const set = result.outputs.components as ComponentSet;
+  const all = (result.outputs.all as ComponentDef[] | undefined) ?? set.items;
+  const focusId = useEditor((s) => (s.focus?.nodeId === node.id ? s.focus.componentId : undefined));
+  const focus = all.find((c) => c.id === focusId);
+  const outlined = useMemo(() => set.items.filter((c) => c.kind !== 'page').map((c) => c.rootWpId), [set]);
+  if (focus) {
+    const passed = set.items.some((c) => c.id === focus.id);
+    return (
+      <>
+        <div className="live-bar">
+          <strong data-testid="focus-name">{focus.name}</strong>
+          <span className="muted small">{focus.kind} · {Math.round(focus.widthPx)}×{Math.round(focus.heightPx)} px{passed ? '' : ' · not passed on'}</span>
+          <button type="button" className="ghost" onClick={() => editorStore.getState().setFocus(undefined)}>Show the page</button>
+        </div>
+        <ComponentAlone def={focus} capture={set.capture} overrides={set.overrides} />
+      </>
+    );
+  }
+  const onPick = (el: Element) => {
+    const n = nodeForElement(set.capture, el);
+    const def = n && all.find((c) => c.rootWpId === n.wpId);
+    if (def) editorStore.getState().setFocus({ nodeId: node.id, componentId: def.id });
+  };
+  return (
+    <>
+      <p className="muted small" data-testid="set-count">
+        {set.items.length} of {all.length} component{all.length === 1 ? '' : 's'} passed on, outlined. Click one to preview it.
+      </p>
+      <FrozenPage capture={set.capture} outlined={outlined} onPick={onPick} title="Components on the page" />
+    </>
+  );
+}
+
+/** One component on its own, at its natural width (scaled down to fit). */
+function ComponentAlone({ def, capture, overrides }: { def: ComponentDef; capture: CaptureValue; overrides: Override[] }) {
+  const box = useRef<HTMLDivElement>(null);
+  const width = useWidth(box);
+  const html = useMemo(
+    () => isolateComponent(parse, capture.frozenHtml, def, { widthPx: def.widthPx, overrides: overrides.filter((o) => o.componentId === def.id), baseUrl: capture.baseUrl }),
+    [def, capture, overrides],
+  );
+  const s = Math.min(1, width / def.widthPx);
+  const h = Math.max(40, def.heightPx);
+  return (
+    <div className="frame-box" ref={box} style={{ height: h * s }}>
+      <iframe title="Component preview" className="preview-frame" sandbox="allow-same-origin" srcDoc={html} style={{ width: def.widthPx, height: h, transform: `scale(${s})` }} />
+    </div>
+  );
+}
+
 function PickView({ node, result }: { node: GraphNode; result?: NodeResult }) {
   const capture = useInput<CaptureValue>(node.id, 'capture');
   const set = result?.status === 'ok' ? (result.outputs.components as ComponentSet) : undefined;
@@ -240,7 +295,7 @@ function EditView({ node, set }: { node: GraphNode; set: ComponentSet }) {
   }, [def, set, target]);
   if (!def) return <p className="muted">No components come into this node.</p>;
   const add = (o: Omit<Override, 'id' | 'componentId'>) =>
-    editorStore.getState().updateConfig<EditConfig>(node.id, (c) => ({ ...c, overrides: [...c.overrides, { ...o, id: newId('ov'), componentId: def.id } as Override] }));
+    editorStore.getState().updateConfig<EditConfig>(node.id, (c) => ({ ...c, overrides: [...c.overrides, { ...o, id: ops.newId('ov'), componentId: def.id } as Override] }));
   const current = (type: Override['type'], prop?: string) =>
     set.overrides.find((o) => o.componentId === def.id && o.type === type && o.target === target?.wp && (o.type !== 'style' || o.prop === prop));
   const s = Math.min(1, width / def.widthPx);
@@ -338,4 +393,105 @@ function PagesView({ pages }: { pages: PagesValue }) {
 }
 
 
-export type { ComponentDef };
+
+
+type Handle = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+const HANDLES: Handle[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
+const r1 = (n: number) => Math.round(n * 10) / 10;
+
+/** A Layout node's pages, adjustable here: click a frame to select it, drag to move, drag its handles to resize. */
+function LayoutView({ node }: { node: GraphNode }) {
+  const le = useLayoutEditing(node.id);
+  const host = useHost();
+  const box = useRef<HTMLDivElement>(null);
+  const width = useWidth(box);
+  const sel = useEditor((st) => (st.frameFocus?.nodeId === node.id ? st.frameFocus.placementId : undefined));
+  const [drag, setDrag] = useState<{ id: string; handle?: Handle; sx: number; sy: number; start: Rect; rect: Rect } | null>(null);
+  const doc = le?.doc;
+  const pages = le?.pages;
+  const htmls = useMemo(() => {
+    if (!doc || !pages) return [];
+    const captures = Object.fromEntries(Object.entries(pages.captures).map(([k, c]) => [k, { frozenHtml: c.frozenHtml, baseUrl: c.baseUrl }]));
+    const htmlFor = makeHtmlFor(host.projectId, pages.capture.frozenHtml, pages.capture.baseUrl, doc, { captures, overrides: le!.linked ? [] : pages.overrides });
+    return doc.pages.map((p) => composePageHtml(doc, p.id, htmlFor));
+  }, [doc, pages, host.projectId, le?.linked]);
+  if (!le || !doc) return <p className="muted">Nothing to show yet.</p>;
+  const t = trimMm(doc.pageSetup);
+  const W = Math.ceil(mmToPx(t.width));
+  const H = Math.ceil(mmToPx(t.height));
+  const s = Math.min(1, (width - 2) / W);
+  const k = PX_PER_MM * s; // screen px per mm
+  const c = contentRectMm(doc.pageSetup);
+  const select = (id?: string) => editorStore.getState().setFrameFocus(id ? { nodeId: node.id, placementId: id } : undefined);
+  const rectOf = (p: Placement): Rect => (drag?.id === p.id ? drag.rect : { x: p.xMm, y: p.yMm, w: p.wMm, h: p.hMm });
+  const onMove = (e: React.PointerEvent) => {
+    if (!drag) return;
+    const dx = (e.clientX - drag.sx) / k;
+    const dy = (e.clientY - drag.sy) / k;
+    let { x, y, w, h } = drag.start;
+    if (!drag.handle) (x += dx), (y += dy);
+    else {
+      if (drag.handle.includes('w')) (x += dx), (w -= dx);
+      if (drag.handle.includes('e')) w += dx;
+      if (drag.handle.includes('n')) (y += dy), (h -= dy);
+      if (drag.handle.includes('s')) h += dy;
+    }
+    setDrag({ ...drag, rect: { x: r1(x), y: r1(y), w: Math.max(1, r1(w)), h: Math.max(1, r1(h)) } });
+  };
+  const onUp = () => {
+    if (!drag) return;
+    const { id, rect, start } = drag;
+    setDrag(null);
+    if (rect.x !== start.x || rect.y !== start.y || rect.w !== start.w || rect.h !== start.h) le.edit((d) => ops.setPlacementRect(d, id, rect));
+  };
+  return (
+    <div ref={box} className="pages-preview layout-edit" onPointerMove={onMove} onPointerUp={onUp}>
+      <p className="muted small">Click a frame to select it; drag to move it, or drag its handles to resize. Other changes in the inspector.</p>
+      {doc.pages.map((pg, i) => (
+        <div key={pg.id} className="frame-box page-thumb" style={{ height: H * s, width: W * s }} data-testid={`layout-page-${i + 1}`}>
+          <iframe title={`Page ${i + 1}`} className="preview-frame" sandbox="allow-same-origin" srcDoc={htmls[i]} style={{ width: W, height: H, transform: `scale(${s})` }} />
+          <div className="layout-overlay" onPointerDown={(e) => e.target === e.currentTarget && select(undefined)}>
+            <div className="layout-content" style={{ left: c.x * k, top: c.y * k, width: c.w * k, height: c.h * k }} />
+            {doc.placements
+              .filter((p) => p.pageId === pg.id)
+              .sort((a, b) => a.z - b.z)
+              .map((p) => {
+                const r = rectOf(p);
+                const on = sel === p.id;
+                return (
+                  <div
+                    key={p.id}
+                    className={`layout-frame${on ? ' is-selected' : ''}`}
+                    data-frame={p.id}
+                    title={doc.components[p.componentId]?.name}
+                    style={{ left: r.x * k, top: r.y * k, width: r.w * k, height: r.h * k }}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      select(p.id);
+                      if (p.locked) return;
+                      (e.currentTarget.closest('.layout-edit') as HTMLElement | null)?.setPointerCapture?.(e.pointerId);
+                      setDrag({ id: p.id, sx: e.clientX, sy: e.clientY, start: { x: p.xMm, y: p.yMm, w: p.wMm, h: p.hMm }, rect: { x: p.xMm, y: p.yMm, w: p.wMm, h: p.hMm } });
+                    }}
+                  >
+                    {on && !p.locked &&
+                      HANDLES.map((hd) => (
+                        <span
+                          key={hd}
+                          className={`handle h-${hd}`}
+                          data-frame-handle={hd}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            (e.currentTarget.closest('.layout-edit') as HTMLElement | null)?.setPointerCapture?.(e.pointerId);
+                            setDrag({ id: p.id, handle: hd, sx: e.clientX, sy: e.clientY, start: { x: p.xMm, y: p.yMm, w: p.wMm, h: p.hMm }, rect: { x: p.xMm, y: p.yMm, w: p.wMm, h: p.hMm } });
+                          }}
+                        />
+                      ))}
+                  </div>
+                );
+              })}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}

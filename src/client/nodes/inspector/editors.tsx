@@ -5,7 +5,10 @@ import { api } from '../../api.js';
 import { arrangeLooseFiles } from '../../../import/pure.js';
 import { describeStep } from '../../../render/steps.js';
 import type { GraphNode } from '../engine.js';
-import type { ComponentKind, Override, Presets } from '../../../model/types.js';
+import type { ComponentDef, ComponentKind, Override, Placement, Presets } from '../../../model/types.js';
+import * as ops from '../../../model/ops.js';
+import { contentOf } from '../../../graph/layout.js';
+import { useLayoutEditing } from '../layout-edit.js';
 import type { CaptureConfig } from '../../../graph/nodes/capture.js';
 import type { ComponentsConfig } from '../../../graph/nodes/components.js';
 import type { FilterConfig } from '../../../graph/nodes/filter.js';
@@ -222,7 +225,46 @@ function ComponentsEditor({ node }: EditorProps) {
         />
       </label>
       {c.linked && <p className="muted small">Change the detail with the Editor tab’s slider, or untick to set it here.</p>}
+      <ComponentList node={node} />
     </div>
+  );
+}
+
+/** Every component at this level of detail: tick the ones to pass on, click a name to preview it. */
+function ComponentList({ node }: EditorProps) {
+  const c = node.config as ComponentsConfig;
+  const all = useEditor((s) => s.results[node.id]?.outputs.all as ComponentDef[] | undefined);
+  const focus = useEditor((s) => (s.focus?.nodeId === node.id ? s.focus.componentId : undefined));
+  if (!all) return null;
+  const chosen = c.only ? new Set(c.only) : null;
+  const isOn = (id: string) => !chosen || chosen.has(id);
+  const setOnly = (ids: string[] | null) => update<ComponentsConfig>(node.id, { only: ids && ids.length === all.length ? null : ids });
+  return (
+    <fieldset className="component-list" data-testid="component-list">
+      <legend>
+        Components: {chosen ? `${all.filter((x) => chosen.has(x.id)).length} of ${all.length}` : `all ${all.length}`} passed on
+      </legend>
+      <div className="button-row">
+        <button type="button" className="ghost" disabled={!chosen} onClick={() => setOnly(null)}>All</button>
+        <button type="button" className="ghost" onClick={() => setOnly([])}>None</button>
+      </div>
+      <ul>
+        {all.map((d) => (
+          <li key={d.id} className={focus === d.id ? 'is-focus' : undefined}>
+            <input
+              type="checkbox"
+              aria-label={`Pass on ${d.name}`}
+              checked={isOn(d.id)}
+              onChange={(e) => setOnly(e.target.checked ? all.filter((x) => isOn(x.id) || x.id === d.id).map((x) => x.id) : all.filter((x) => isOn(x.id) && x.id !== d.id).map((x) => x.id))}
+            />
+            <button type="button" className="link" title="Preview this component" onClick={() => editorStore.getState().setFocus(focus === d.id ? undefined : { nodeId: node.id, componentId: d.id })}>
+              {d.name}
+            </button>
+            <span className="muted small">{d.kind} · {Math.round(d.widthPx)}×{Math.round(d.heightPx)}</span>
+          </li>
+        ))}
+      </ul>
+    </fieldset>
   );
 }
 
@@ -344,7 +386,7 @@ function LayoutEditor({ node }: EditorProps) {
         </>
       ) : (
         <>
-          <p>{result?.info.pages !== undefined ? `${result.info.pages} page(s), ${result.info.frames} frame(s).` : 'Its own pages.'} Arrange them in the Editor tab.</p>
+          <p>{result?.info.pages !== undefined ? `${result.info.pages} page(s), ${result.info.frames} frame(s).` : 'Its own pages.'} Adjust them here and in the preview, or in the Editor tab.</p>
           <button type="button" className="primary" onClick={() => host.openEditor(node.id)}>Edit pages</button>
           <p className="muted small">Its library is what comes into it: connect Components, Pick, Edit or Filter nodes (several are fine, from different pages).</p>
           {c.document && (
@@ -354,7 +396,103 @@ function LayoutEditor({ node }: EditorProps) {
           )}
         </>
       )}
+      <LayoutFrames node={node} />
     </div>
+  );
+}
+
+const FITS: Array<{ value: Placement['fit']; label: string }> = [
+  { value: 'reflow', label: 'Reflow' },
+  { value: 'scale', label: 'Scale' },
+  { value: 'crop', label: 'Crop' },
+];
+
+/** The layout's frames: pick one to change its place, size and fit; place components; add or remove pages. */
+function LayoutFrames({ node }: EditorProps) {
+  const le = useLayoutEditing(node.id);
+  const sel = useEditor((s) => (s.frameFocus?.nodeId === node.id ? s.frameFocus.placementId : undefined));
+  const [toPlace, setToPlace] = useState('');
+  if (!le) return null;
+  const { doc, pages, edit } = le;
+  const frame = doc.placements.find((p) => p.id === sel);
+  const select = (id?: string) => editorStore.getState().setFrameFocus(id ? { nodeId: node.id, placementId: id } : undefined);
+  const c = contentOf(doc);
+  const pageNo = (id: string) => doc.pages.findIndex((p) => p.id === id) + 1;
+  const place = () => {
+    const def = pages.available.find((d) => d.id === toPlace);
+    if (!def) return;
+    const pageId = frame?.pageId ?? doc.pages[0]!.id;
+    const id = ops.newId('pl');
+    edit((d) => ops.placeComponent(d, def, pageId, { xMm: c.x, yMm: c.y }, id));
+    select(id);
+  };
+  const emptyLast = doc.pages.length > 1 && !doc.placements.some((p) => p.pageId === doc.pages[doc.pages.length - 1]!.id);
+  return (
+    <fieldset className="frames" data-testid="layout-frames">
+      <legend>Frames</legend>
+      {doc.placements.length ? (
+        <ul className="frames-list">
+          {doc.placements.map((p) => (
+            <li key={p.id} className={p.id === sel ? 'is-focus' : undefined}>
+              <button type="button" className="link" onClick={() => select(p.id === sel ? undefined : p.id)}>
+                {doc.components[p.componentId]?.name ?? p.componentId}
+              </button>{' '}
+              <span className="muted small">page {pageNo(p.pageId)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted small">No frames yet.</p>
+      )}
+      {frame && (
+        <div className="frame-fields" data-testid="frame-fields">
+          <div className="kinds">
+            {(['xMm', 'yMm', 'wMm', 'hMm'] as const).map((k) => (
+              <label key={k} className="field">
+                <span>{k[0]!.toUpperCase()} (mm)</span>
+                <input
+                  type="number"
+                  step={0.1}
+                  aria-label={`Frame ${k[0]} (mm)`}
+                  key={`${frame.id}-${k}-${frame[k]}`}
+                  defaultValue={Math.round(frame[k] * 10) / 10}
+                  onBlur={(e) => {
+                    const v = Number(e.target.value);
+                    if (!Number.isFinite(v) || Math.abs(v - frame[k]) < 0.05) return;
+                    edit((d) => ops.setPlacementRect(d, frame.id, { x: k === 'xMm' ? v : frame.xMm, y: k === 'yMm' ? v : frame.yMm, w: k === 'wMm' ? v : frame.wMm, h: k === 'hMm' ? v : frame.hMm }));
+                  }}
+                />
+              </label>
+            ))}
+          </div>
+          <SelectField label="Fit" value={frame.fit} options={FITS} onChange={(fit) => edit((d) => ops.updatePlacement(d, frame.id, { fit }))} />
+          <SelectField
+            label="Page"
+            value={frame.pageId}
+            options={doc.pages.map((p, i) => ({ value: p.id, label: `Page ${i + 1}` }))}
+            onChange={(pageId) => edit((d) => ops.updatePlacement(d, frame.id, { pageId }))}
+          />
+          <div className="button-row">
+            <button type="button" onClick={() => edit((d) => ops.bringToFront(d, [frame.id]))}>Front</button>
+            <button type="button" onClick={() => edit((d) => ops.sendToBack(d, [frame.id]))}>Back</button>
+            <button type="button" className="danger" onClick={() => (edit((d) => ops.deletePlacements(d, [frame.id])), select(undefined))}>Delete frame</button>
+          </div>
+        </div>
+      )}
+      <div className="place-row">
+        <select aria-label="Component to place" value={toPlace} onChange={(e) => setToPlace(e.target.value)}>
+          <option value="">Place a component…</option>
+          {pages.available.map((d) => (
+            <option key={d.id} value={d.id}>{d.name}</option>
+          ))}
+        </select>
+        <button type="button" disabled={!toPlace} onClick={place}>Place</button>
+      </div>
+      <div className="button-row">
+        <button type="button" onClick={() => edit((d) => ops.addPage(d))}>Add page</button>
+        {emptyLast && <button type="button" className="ghost" onClick={() => edit((d) => ops.removePage(d, d.pages[d.pages.length - 1]!.id))}>Delete the last (empty) page</button>}
+      </div>
+    </fieldset>
   );
 }
 
