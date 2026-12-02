@@ -168,6 +168,7 @@ h3 { font-size: 12px; margin: 10px 0 4px; }
 /* Edit content: resize the selected part with corner and side handles */
 .content-resize { position: fixed; z-index: 55; pointer-events: none; outline: 1px solid var(--hl); }
 .content-resize .handle { pointer-events: auto; border-color: var(--hl); }
+.content-move { position: absolute; inset: 0; pointer-events: auto; cursor: move; background: color-mix(in srgb, var(--hl) 8%, transparent); }
 .content-mode { position: absolute; left: -1px; bottom: 100%; margin-bottom: 6px; display: flex; pointer-events: auto; background: var(--hl); border-radius: 4px; padding: 2px; gap: 2px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25); }
 .content-mode.below { bottom: auto; top: 100%; margin: 6px 0 0; }
 .content-mode button { border: 0; background: transparent; color: #fff; font-size: 11px; line-height: 1; padding: 4px 8px; border-radius: 3px; cursor: pointer; }

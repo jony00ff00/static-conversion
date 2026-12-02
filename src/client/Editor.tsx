@@ -799,13 +799,17 @@ export function Editor({ projectId }: { projectId: string }) {
     return null;
   };
   type ContentDrag = {
-    handle: Handle;
+    /** 'move': dragging the part itself (Move). */
+    handle: Handle | 'move';
     /** resize: width/height (the layout around it follows); scale: the part and its contents grow or shrink (CSS scale), nothing around it moves. */
-    mode: 'resize' | 'scale';
+    mode: 'resize' | 'scale' | 'move';
+    /** The element's own translate at the start (move), CSS px. */
+    etx: number;
+    ety: number;
     /** The element's own scale at the start. */
     esx: number;
     esy: number;
-    /** Shift held: a corner keeps the proportions while scaling (as for groups). */
+    /** Shift held: a corner keeps the proportions while scaling (as for groups); a move keeps to one direction. */
     keep: boolean;
     sx: number;
     sy: number;
@@ -825,7 +829,7 @@ export function Editor({ projectId }: { projectId: string }) {
     dy: number;
   };
   const [contentBox, setContentBox] = useState<Rect | null>(null);
-  const [handleMode, setHandleMode] = useState<'resize' | 'scale'>('resize');
+  const [handleMode, setHandleMode] = useState<'resize' | 'scale' | 'move'>('resize');
   const [contentDrag, setContentDragState] = useState<ContentDrag | null>(null);
   // The latest drag, for the pointer handlers (state in their closures is from when the drag began).
   const contentDragRef = useRef<ContentDrag | null>(null);
@@ -849,7 +853,7 @@ export function Editor({ projectId }: { projectId: string }) {
       removeEventListener('resize', measureContent);
     };
   }, [measureContent, frameTick, zoom, doc]);
-  const startContentResize = (e: RPointerEvent, handle: Handle) => {
+  const startContentResize = (e: RPointerEvent, handle: Handle | 'move') => {
     const el = contentEl();
     if (!el || !contentBox) return;
     e.preventDefault();
@@ -862,9 +866,12 @@ export function Editor({ projectId }: { projectId: string }) {
     const sc = (cs.scale && cs.scale !== 'none' ? cs.scale : '1').split(/\s+/).map(Number);
     const esx = sc[0] || 1;
     const esy = sc[1] || esx;
+    const tr = (cs.translate && cs.translate !== 'none' ? cs.translate : '0px').split(/\s+/).map(px);
     setContentDrag({
       handle,
-      mode: handleMode,
+      mode: handle === 'move' ? 'move' : handleMode === 'move' ? 'resize' : handleMode,
+      etx: tr[0] ?? 0,
+      ety: tr[1] ?? 0,
       esx,
       esy,
       keep: e.shiftKey,
@@ -890,6 +897,15 @@ export function Editor({ projectId }: { projectId: string }) {
     const w = Math.max(4, Math.round(d.handle.includes('e') ? d.w + dx : d.handle.includes('w') ? d.w - dx : d.w));
     const h = Math.max(4, Math.round(d.handle.includes('s') ? d.h + dy : d.handle.includes('n') ? d.h - dy : d.h));
     return { w, h, ml: Math.round(d.ml + (d.w - w)), mt: Math.round(d.mt + (d.h - h)) };
+  };
+  /** The part's new translate for a move so far (CSS px; nothing around it moves, its old place stays). */
+  const contentMove = (d: ContentDrag) => {
+    let dx = d.dx / d.scale;
+    let dy = d.dy / d.scale;
+    if (d.keep) Math.abs(dx) >= Math.abs(dy) ? (dy = 0) : (dx = 0);
+    const tx = Math.round(d.etx + dx);
+    const ty = Math.round(d.ety + dy);
+    return { dx: (tx - d.etx) * d.scale, dy: (ty - d.ety) * d.scale, tx, ty, value: `${tx}px ${ty}px` };
   };
   /** Scale factors for a scale drag so far, relative to the start, and the new scale (sx, sy) with its origin. */
   const contentScale = (d: ContentDrag) => {
@@ -918,6 +934,10 @@ export function Editor({ projectId }: { projectId: string }) {
       // Show the new size at once; the edit is saved on release.
       const el = contentEl();
       if (!el) return;
+      if (next.mode === 'move') {
+        el.style.setProperty('translate', contentMove(next).value, 'important');
+        return;
+      }
       if (next.mode === 'scale') {
         const k = contentScale(next);
         el.style.setProperty('transform-origin', k.origin, 'important');
@@ -940,7 +960,9 @@ export function Editor({ projectId }: { projectId: string }) {
       const z = contentSize({ ...d });
       const hd = d.handle;
       const props: Array<[string, string]> = [];
-      if (d.mode === 'scale') {
+      if (d.mode === 'move') {
+        props.push(['translate', contentMove(d).value]);
+      } else if (d.mode === 'scale') {
         const k = contentScale(d);
         props.push(['transform-origin', k.origin], ['scale', k.value]);
       } else {
@@ -962,7 +984,7 @@ export function Editor({ projectId }: { projectId: string }) {
     };
   }, [contentDrag?.handle, contentDrag?.sx, contentDrag?.sy]); // eslint-disable-line react-hooks/exhaustive-deps
   const resizeOverrides = doc
-    ? doc.overrides.filter((o) => o.type === 'style' && o.target === contentTarget && o.componentId === contentPlacement?.componentId && ['width', 'height', 'margin-left', 'margin-top', 'display', 'scale', 'transform-origin'].includes(o.prop))
+    ? doc.overrides.filter((o) => o.type === 'style' && o.target === contentTarget && o.componentId === contentPlacement?.componentId && ['width', 'height', 'margin-left', 'margin-top', 'display', 'scale', 'transform-origin', 'translate'].includes(o.prop))
     : [];
 
   const setStyleOverride = (prop: string, value: string) => {
@@ -1671,18 +1693,21 @@ export function Editor({ projectId }: { projectId: string }) {
         {contentPlacement && (
           <div className="content-tools">
             <h2>Editing content</h2>
-            <p className="muted">Click text to edit it, or drag the square handles around the selected part to resize or scale it. Press Esc or Done to finish.</p>
+            <p className="muted">Click text to edit it, or click a part and resize, scale or move it with the box around it. Press Esc or Done to finish.</p>
             <div className="seg" role="radiogroup" aria-label="Content handles">
               <label><input type="radio" name="content-mode" checked={handleMode === 'resize'} onChange={() => setHandleMode('resize')} /> Resize</label>
               <label><input type="radio" name="content-mode" checked={handleMode === 'scale'} onChange={() => setHandleMode('scale')} /> Scale</label>
+              <label><input type="radio" name="content-mode" checked={handleMode === 'move'} onChange={() => setHandleMode('move')} /> Move</label>
             </div>
             <p className="muted small">
               {handleMode === 'resize'
                 ? 'Resize changes the width and height; text rewraps and what follows moves.'
-                : 'Scale makes the part and everything in it, text included, larger or smaller; nothing around it moves. Hold Shift on a corner to keep proportions.'}
+                : handleMode === 'scale'
+                ? 'Scale makes the part and everything in it, text included, larger or smaller; nothing around it moves. Hold Shift on a corner to keep proportions.'
+                : 'Move: drag the part anywhere in the frame, out of its place in the layout; nothing around it moves. Hold Shift to keep to one direction.'}
             </p>
             {resizeOverrides.length > 0 && (
-              <button onClick={() => commit((d) => resizeOverrides.reduce((acc, o) => ops.revertOverride(acc, o.id), d))}>Reset size and scale</button>
+              <button onClick={() => commit((d) => resizeOverrides.reduce((acc, o) => ops.revertOverride(acc, o.id), d))}>Reset size, scale and position</button>
             )}
             <button className="primary" onClick={() => { (document.activeElement as HTMLElement | null)?.blur?.(); pageFrames.current[contentPlacement.pageId]?.contentDocument?.querySelectorAll('iframe.ve-inner').forEach((f) => ((f as HTMLIFrameElement).contentDocument?.activeElement as HTMLElement | null)?.blur?.()); setTimeout(() => { setContentEdit(null); setContentTarget(null); }, 0); }}>Done editing</button>
             {contentTarget && targetEl && (
@@ -1784,7 +1809,12 @@ export function Editor({ projectId }: { projectId: string }) {
         <div key={i} className="hl hl-print" data-testid="hl-print" style={{ left: r.x, top: r.y, width: r.w, height: r.h }} />
       ))}
       {contentPlacement && contentTarget && contentBox && (() => {
-        const b = contentDrag?.mode === 'scale'
+        const b = contentDrag?.mode === 'move'
+          ? (() => {
+              const m = contentMove(contentDrag);
+              return { ...contentDrag.box, x: contentDrag.box.x + m.dx, y: contentDrag.box.y + m.dy };
+            })()
+          : contentDrag?.mode === 'scale'
           ? (() => {
               const k = contentScale(contentDrag);
               const B = contentDrag.box;
@@ -1805,31 +1835,43 @@ export function Editor({ projectId }: { projectId: string }) {
             })()
           : contentBox;
         return (
-          <div className="content-resize" data-testid="content-resize" style={{ left: b.x, top: b.y, width: b.w, height: b.h }}>
-            {(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'] as Handle[]).map((hd) => (
+          <div className={`content-resize${handleMode === 'move' ? ' is-move' : ''}`} data-testid="content-resize" style={{ left: b.x, top: b.y, width: b.w, height: b.h }}>
+            {handleMode === 'move' && <span className="content-move" data-testid="content-move" title="Drag to move" onPointerDown={(e) => startContentResize(e, 'move')} />}
+            {handleMode !== 'move' && (['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'] as Handle[]).map((hd) => (
               <span key={hd} className={`handle h-${hd}`} data-content-handle={hd} onPointerDown={(e) => startContentResize(e, hd)} />
             ))}
             {!contentDrag && (
-              <span className={`content-mode${b.y < 40 ? ' below' : ''}`} role="radiogroup" aria-label="Handles resize or scale" data-testid="content-mode">
-                {(['resize', 'scale'] as const).map((m) => (
+              <span className={`content-mode${b.y < 40 ? ' below' : ''}`} role="radiogroup" aria-label="Resize, scale or move" data-testid="content-mode">
+                {(['resize', 'scale', 'move'] as const).map((m) => (
                   <button
                     key={m}
                     type="button"
                     role="radio"
                     aria-checked={handleMode === m}
                     className={handleMode === m ? 'on' : ''}
-                    title={m === 'resize' ? 'Handles change the width and height; text rewraps' : 'Handles make the part and its contents larger or smaller; Shift on a corner keeps proportions'}
+                    title={
+                      m === 'resize'
+                        ? 'Handles change the width and height; text rewraps'
+                        : m === 'scale'
+                        ? 'Handles make the part and its contents larger or smaller; Shift on a corner keeps proportions'
+                        : 'Drag the part anywhere in the frame; Shift keeps to one direction'
+                    }
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={() => setHandleMode(m)}
                   >
-                    {m === 'resize' ? 'Resize' : 'Scale'}
+                    {m === 'resize' ? 'Resize' : m === 'scale' ? 'Scale' : 'Move'}
                   </button>
                 ))}
               </span>
             )}
             {contentDrag && (
               <span className="content-size">
-                {contentDrag.mode === 'scale'
+                {contentDrag.mode === 'move'
+                  ? (() => {
+                      const m = contentMove(contentDrag);
+                      return `${m.tx >= 0 ? '+' : ''}${m.tx}, ${m.ty >= 0 ? '+' : ''}${m.ty} px`;
+                    })()
+                  : contentDrag.mode === 'scale'
                   ? (() => {
                       const k = contentScale(contentDrag);
                       return k.sx === k.sy ? `${Math.round(k.sx * 100)} %` : `${Math.round(k.sx * 100)} % × ${Math.round(k.sy * 100)} %`;

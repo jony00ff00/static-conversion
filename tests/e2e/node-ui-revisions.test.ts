@@ -233,7 +233,7 @@ describe('Edit content: resize the selected part', () => {
     // One undo step per resize; "Reset size" removes them all.
     await page.click('button[aria-label="Undo"]');
     expect((await getDoc(page)).overrides).toHaveLength(2);
-    await page.click('button:has-text("Reset size and scale")');
+    await page.click('button:has-text("Reset size, scale and position")');
     expect((await getDoc(page)).overrides).toHaveLength(0);
     expect(errors).toEqual([]);
     await page.close();
@@ -271,7 +271,7 @@ describe('Edit content: resize the selected part', () => {
     // The handles follow the scaled part.
     expect((await (await page.$('[data-testid="content-resize"]'))!.boundingBox())!.width).toBeCloseTo(box1.width, -1);
     // Reset, then a corner with Shift: the same factor both ways, from the top-left.
-    await page.click('button:has-text("Reset size and scale")');
+    await page.click('button:has-text("Reset size, scale and position")');
     await settle(page);
     await page.waitForTimeout(200);
     await page.keyboard.down('Shift');
@@ -284,6 +284,47 @@ describe('Edit content: resize the selected part', () => {
     expect(Number(props2.scale)).toBeGreaterThan(1.1);
     // One undo step.
     await page.click('button[aria-label="Undo"]');
+    expect(await overrides()).toHaveLength(0);
+    expect(errors).toEqual([]);
+    await page.close();
+  }, 120_000);
+
+  it('Move: dragging the part moves it anywhere in the frame (nothing around it moves); Shift keeps to one direction', async () => {
+    const id = await createProject(h, { type: 'fixture', name: '01-static' });
+    const { page, errors } = await openEditor(h, id, { width: 2200, height: 1400 });
+    await page.selectOption('select[aria-label="Zoom"]', '1');
+    await page.click('[data-placement-box="pl-page"]', { position: { x: 30, y: 30 } });
+    await page.click('button:has-text("Edit content")');
+    await page.waitForSelector('text=Editing content', { timeout: 10_000 });
+    await settle(page);
+    const el = async (sel: string) => (await (await componentFrames(page))[0]!.$(sel))!;
+    const img0 = (await (await el('.hero img')).boundingBox())!;
+    const h10 = (await (await el('.hero h1')).boundingBox())!;
+    await (await el('.hero img')).click({ force: true });
+    await page.waitForSelector('[data-testid="content-resize"]', { timeout: 10_000 });
+    await page.click('[data-testid="content-mode"] button:has-text("Move")');
+    expect(await page.$$('[data-testid="content-resize"] [data-content-handle]')).toHaveLength(0);
+    const overrides = () => page.evaluate(() => (window as unknown as { __ve: { getDoc(): EditorDocument } }).__ve.getDoc().overrides);
+    await dragBy(page, await centre(page, '[data-testid="content-move"]'), -300, 120);
+    await page.waitForFunction(() => (window as unknown as { __ve: { getDoc(): { overrides: unknown[] } } }).__ve.getDoc().overrides.length === 1, undefined, { timeout: 10_000 });
+    await settle(page);
+    expect((await overrides())[0]).toMatchObject({ type: 'style', prop: 'translate', value: '-300px 120px' });
+    const img1 = (await (await el('.hero img')).boundingBox())!;
+    expect(img1.x - img0.x).toBeCloseTo(-300, 0);
+    expect(img1.y - img0.y).toBeCloseTo(120, 0);
+    // The headline beside it stays where it was.
+    expect((await (await el('.hero h1')).boundingBox())!).toEqual(h10);
+    // The box follows; a second move adds to the first, and Shift keeps it horizontal.
+    await page.waitForTimeout(200);
+    expect((await (await page.$('[data-testid="content-resize"]'))!.boundingBox())!.x).toBeCloseTo(img1.x, 0);
+    await page.keyboard.down('Shift');
+    await dragBy(page, await centre(page, '[data-testid="content-move"]'), 50, 10);
+    await page.keyboard.up('Shift');
+    await page.waitForFunction(() => (window as unknown as { __ve: { getDoc(): { overrides: Array<{ value?: string }> } } }).__ve.getDoc().overrides[0]?.value === '-250px 120px', undefined, { timeout: 10_000 });
+    // Undo goes back one move; reset clears it.
+    await page.click('button[aria-label="Undo"]');
+    expect((await overrides())[0]).toMatchObject({ value: '-300px 120px' });
+    await page.click('button:has-text("Reset size, scale and position")');
     expect(await overrides()).toHaveLength(0);
     expect(errors).toEqual([]);
     await page.close();
